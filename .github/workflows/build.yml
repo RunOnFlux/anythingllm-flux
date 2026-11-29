@@ -26,8 +26,14 @@ jobs:
       - name: Scripts parse
         run: |
           node --check env-guard.mjs
+          node --check scripts/upstream.mjs
           bash -n tests/image-test.sh
           grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' VERSION
+      - name: Dockerfile pin matches the registry
+        run: |
+          v="$(node scripts/upstream.mjs current)"
+          want="$(node scripts/upstream.mjs info "$v" | sed -n 's/^UPSTREAM_DIGEST=//p')"
+          grep -qx "ARG UPSTREAM_DIGEST=$want" Dockerfile || { echo "::error::Dockerfile digest is not $want ($v)"; exit 1; }
       - name: Build
         run: |
           echo "VERSION=$(tr -d '[:space:]' <VERSION)" >>"$GITHUB_ENV"

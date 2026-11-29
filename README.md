@@ -49,6 +49,12 @@ port           3001
 containerData  g:/app/server/storage
 ```
 
+## Updates
+
+`.github/workflows/anythingllm-update.yml` checks for a new stable AnythingLLM release twice a
+week and opens a pull request that pins it. Merging publishes `:latest`; FluxOS moves every
+instance to it within six hours. The pull request's build runs the image test first.
+
 ## Test
 
 ```
@@ -58,3 +64,7 @@ bash tests/image-test.sh anythingllm-flux:dev
 
 First start, a model key set in the UI, a move to a new container, a damaged copy, a wrong key
 and a key rotation.
+
+## Versions
+
+- 1.0.0: AnythingLLM 1.20.0.

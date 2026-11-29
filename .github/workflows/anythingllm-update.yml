@@ -1,0 +1,80 @@
+name: Follow AnythingLLM releases
+
+# AnythingLLM ships a release every two to three weeks. This checks GitHub for a newer stable
+# release whose image is on Docker Hub, and OPENS A PULL REQUEST that pins the Dockerfile to it
+# (tag and digest) and bumps VERSION; it never publishes. Merging is the decision, because
+# publishing :latest restarts every instance on it (FluxOS soft-redeploys onto a new digest within
+# six hours, and AnythingLLM runs its database migrations at that start). The pull request's build
+# runs the image test, which also catches a release that changes how AnythingLLM reads its
+# settings file (the encryption guard depends on it).
+# A pull request opened with GITHUB_TOKEN starts no workflow, so this starts build.yml on its branch
+# (tests and the image test; only main publishes).
+#
+# Two slots on each of two days, off the full hour: GitHub delays or drops scheduled runs under
+# load. A later slot finds nothing to do, or only refreshes the open pull request.
+
+on:
+  schedule:
+    - cron: '17 7 * * 2,5'
+    - cron: '43 15 * * 2,5'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - id: versions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          current="$(node scripts/upstream.mjs current)"
+          latest="$(node scripts/upstream.mjs latest)"
+          echo "current=${current}" >>"$GITHUB_OUTPUT"
+          echo "latest=${latest}" >>"$GITHUB_OUTPUT"
+          echo "current ${current}, latest ${latest}"
+
+      - name: Move to the new AnythingLLM
+        if: steps.versions.outputs.latest != steps.versions.outputs.current
+        env:
+          CUR: ${{ steps.versions.outputs.current }}
+          NEW: ${{ steps.versions.outputs.latest }}
+        run: |
+          node scripts/upstream.mjs apply "$NEW" | tee upstream.env
+          up="$(sed -n 's/^UPSTREAM_COMPRESSED_MB=//p' upstream.env)"; rm upstream.env
+          v="$(tr -d '[:space:]' <VERSION)"; IFS=. read -r a b c <<<"$v"; next="${a}.${b}.$((c + 1))"
+          echo "$next" >VERSION
+          sed -i "/^## Versions$/a\\
+          \\
+          - ${next}: AnythingLLM ${NEW} (from ${CUR}; upstream image ${up} MB). Release notes: https://github.com/Mintplex-Labs/anything-llm/releases/tag/v${NEW}" README.md
+
+      - id: pr
+        uses: peter-evans/create-pull-request@v7
+        if: steps.versions.outputs.latest != steps.versions.outputs.current
+        with:
+          branch: anythingllm-${{ steps.versions.outputs.latest }}
+          title: AnythingLLM ${{ steps.versions.outputs.latest }}
+          commit-message: AnythingLLM ${{ steps.versions.outputs.latest }}
+          body: |
+            Pins the image to AnythingLLM ${{ steps.versions.outputs.latest }} (from ${{ steps.versions.outputs.current }}).
+
+            Release notes: https://github.com/Mintplex-Labs/anything-llm/releases/tag/v${{ steps.versions.outputs.latest }}
+
+            Merging publishes `:latest`, and every AnythingLLM instance on Flux moves to it within six
+            hours (FluxOS soft redeploy, data kept; AnythingLLM runs its migrations at that start).
+
+      - name: Test the pull request's branch
+        if: steps.pr.outputs.pull-request-operation == 'created' || steps.pr.outputs.pull-request-operation == 'updated'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.pr.outputs.pull-request-branch }}
+        run: gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
