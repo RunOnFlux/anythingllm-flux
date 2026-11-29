@@ -1,0 +1,57 @@
+name: Test, build and publish
+
+# Publishing :latest reaches running instances: FluxOS checks every app's tag every six hours and
+# soft-redeploys onto a new image. So the image is tested before it is pushed, and only main
+# publishes: a pull request, or a manual run on another branch, only tests.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: runonflux/anythingllm-flux
+  # Flux refuses images over 5,000 MB of compressed layers. Stop well before that.
+  MAX_COMPRESSED_MB: 4500
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Scripts parse
+        run: |
+          node --check env-guard.mjs
+          bash -n tests/image-test.sh
+          grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' VERSION
+      - name: Build
+        run: |
+          echo "VERSION=$(tr -d '[:space:]' <VERSION)" >>"$GITHUB_ENV"
+          docker build -t anythingllm-flux:ci \
+            --build-arg FLUX_IMAGE_VERSION="$(tr -d '[:space:]' <VERSION)" \
+            --build-arg REVISION="${{ github.sha }}" .
+          echo "ANYTHINGLLM_VERSION=$(docker run --rm --entrypoint printenv anythingllm-flux:ci ANYTHINGLLM_VERSION)" >>"$GITHUB_ENV"
+      - name: Compressed size is under the Flux limit
+        run: |
+          mb=$(( $(docker save anythingllm-flux:ci | gzip -1 | wc -c) / 1000000 ))
+          echo "compressed: ${mb} MB (limit ${MAX_COMPRESSED_MB})" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$mb" -le "$MAX_COMPRESSED_MB" ]
+      - name: Image test (encryption at rest, move, damaged copy, wrong key, rotation)
+        run: bash tests/image-test.sh anythingllm-flux:ci
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Push the tested image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          # anythingllm-<version>: which AnythingLLM release an image carries.
+          for t in latest "${VERSION}" "anythingllm-${ANYTHINGLLM_VERSION}"; do
+            docker tag anythingllm-flux:ci "${IMAGE_NAME}:${t}"
+            docker push "${IMAGE_NAME}:${t}"
+          done
