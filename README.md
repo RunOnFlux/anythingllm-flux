@@ -67,4 +67,6 @@ and a key rotation.
 
 ## Versions
 
+- 1.0.1: AnythingLLM 1.21.0 (from 1.20.0; upstream image 1155 MB). Release notes: https://github.com/Mintplex-Labs/anything-llm/releases/tag/v1.21.0
+
 - 1.0.0: AnythingLLM 1.20.0.
